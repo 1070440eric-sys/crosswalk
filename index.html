@@ -160,7 +160,7 @@
 <section id="capabilities" class="section-pad">
   <div class="container">
     <h2 class="section-title">核心 AI 辨識能力</h2>
-    <p class="section-sub">單一類別模型，只做一件事：找到斑馬線，然後分析它的硬體狀態。</p>
+    <p class="section-sub">本頁只使用模型的斑馬線類別，專注做一件事：找到斑馬線，然後分析它的硬體狀態。</p>
     <div class="row g-4">
       <div class="col-12 col-sm-6 col-lg-3">
         <div class="card feature-card"><div class="card-body">
@@ -287,7 +287,7 @@
     <div class="row g-3">
       <div class="col-12 col-sm-6 col-lg-3"><div class="step">
         <div class="step-num">1</div><h6 class="fw-bold">Roboflow 標註</h6>
-        <p class="small text-secondary mb-0">收集街景照片，框出斑馬線（單一類別 crosswalk），匯出 YOLO 格式資料集。</p>
+        <p class="small text-secondary mb-0">收集街景照片，框出斑馬線（類別 crosswalk），匯出 YOLO 格式資料集。</p>
       </div></div>
       <div class="col-12 col-sm-6 col-lg-3"><div class="step">
         <div class="step-num">2</div><h6 class="fw-bold">Colab 訓練</h6>
@@ -409,7 +409,7 @@ const MODEL_PATH       = './best.onnx';
 const ORT_WASM_PATH    = 'https://cdn.jsdelivr.net/npm/onnxruntime-web/dist/';
 const INPUT_SIZE       = 640;     // 模型輸入邊長
 const LETTERBOX_PAD    = 114;     // letterbox 補邊灰階值
-const NUM_CLASSES      = 1;       // 類別數（0 = crosswalk）
+const TARGET_CLASS     = 0;       // 只取這個類別（0 = crosswalk）；類別數由模型輸出形狀自動判斷
 const CONF_THRESHOLD   = 0.4;     // 信心門檻
 const IOU_THRESHOLD    = 0.45;    // NMS IoU 門檻
 const MAX_CANDIDATES   = 300;     // NMS 前最多保留的候選框
@@ -574,10 +574,12 @@ function decodeOutput(out, meta, W, H) {
     cands.push({ x1, y1, x2, y2, score });
   };
 
-  if (dims.length === 3 && dims[1] === 4 + NUM_CLASSES && dims[2] > dims[1]) {
-    // 主要格式 [1, 5, 8400]，屬性優先：索引 = c * N + i
+  if (dims.length === 3 && dims[1] > 4 && dims[2] > dims[1]) {
+    // 主要格式 [1, 4+類別數, 8400]，屬性優先：索引 = c * N + i
+    // 只讀斑馬線（TARGET_CLASS）那一列分數，其他類別一律忽略
     const n = dims[2];
-    const sOff = 4 * n;
+    if (4 + TARGET_CLASS >= dims[1]) throw new Error(`模型輸出只有 ${dims[1] - 4} 個類別，找不到類別 ${TARGET_CLASS}。`);
+    const sOff = (4 + TARGET_CLASS) * n;
     let needSig = false;
     for (let i = 0; i < n; i++) { const s = d[sOff + i]; if (s < 0 || s > 1) { needSig = true; break; } }
     for (let i = 0; i < n; i++) {
@@ -587,23 +589,24 @@ function decodeOutput(out, meta, W, H) {
       const cx = d[i], cy = d[n + i], w = d[2 * n + i], h = d[3 * n + i];
       pushBox(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, s);
     }
-  } else if (dims.length === 3 && dims[2] === 6) {
+  } else if (dims.length === 3 && dims[2] === 6 && dims[1] <= 1000) {
     // 備援：端到端格式 [1, N, 6] = x1, y1, x2, y2, score, class
     const n = dims[1];
     for (let i = 0; i < n; i++) {
       const b = i * 6;
+      if (Math.round(d[b + 5]) !== TARGET_CLASS) continue;
       pushBox(d[b], d[b + 1], d[b + 2], d[b + 3], d[b + 4]);
     }
-  } else if (dims.length === 3 && dims[2] === 4 + NUM_CLASSES) {
-    // 備援：框優先格式 [1, N, 5]
-    const n = dims[1];
+  } else if (dims.length === 3 && dims[2] > 4 && dims[1] > dims[2]) {
+    // 備援：框優先格式 [1, N, 4+類別數]
+    const n = dims[1], k = dims[2];
     for (let i = 0; i < n; i++) {
-      const b = i * 5;
+      const b = i * k;
       const cx = d[b], cy = d[b + 1], w = d[b + 2], h = d[b + 3];
-      pushBox(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, d[b + 4]);
+      pushBox(cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2, d[b + 4 + TARGET_CLASS]);
     }
   } else {
-    throw new Error(`不支援的模型輸出形狀 [${dims.join(', ')}]，預期為 [1, 5, 8400]。`);
+    throw new Error(`不支援的模型輸出形狀 [${dims.join(', ')}]，預期為 [1, 4+類別數, 8400]。`);
   }
   return cands;
 }
